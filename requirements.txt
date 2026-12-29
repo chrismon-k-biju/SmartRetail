@@ -1,0 +1,14 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+xgboost
+scikit-learn
+pandas
+numpy
+joblib
+kafka-python-ng
+scipy
+fastapi
+uvicorn
+streamlit
+pymongo
+PyJWT
