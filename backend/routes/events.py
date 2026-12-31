@@ -1,10 +1,11 @@
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 from backend.db import events_col, newsletter_col
 from backend.kafka_bridge import publish_clickstream
+from backend.routes.auth import decode_optional_user
 
 router = APIRouter(prefix="/api/v1", tags=["Events"])
 
@@ -23,9 +24,14 @@ class NewsletterRequest(BaseModel):
 
 
 @router.post("/events/clickstream")
-def ingest_clickstream(payload: ClickstreamEventRequest):
+def ingest_clickstream(
+    payload: ClickstreamEventRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    user = decode_optional_user(authorization)
     event = {
         "session_id": payload.session_id,
+        "user_email": user["email"].lower() if user else None,
         "sku": payload.sku or "STOREFRONT",
         "event_type": payload.event_type,
         "dwell_time_seconds": payload.dwell_time_seconds,

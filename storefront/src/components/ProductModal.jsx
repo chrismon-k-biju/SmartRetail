@@ -69,6 +69,9 @@ export default function ProductModal({ product, onClose, onAddedToast }) {
               src={meta.local_image}
               alt={product.name}
               style={{ maxHeight: 240, objectFit: 'contain' }}
+              onError={(e) => {
+                e.currentTarget.src = '/assets/hero-basket.jpg'
+              }}
             />
           </div>
 

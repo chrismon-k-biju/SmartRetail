@@ -48,3 +48,11 @@ def pos_telemetry_col():
 
 def audit_col():
     return get_db()["rbac_audit_logs"]
+
+
+def user_carts_col():
+    return get_db()["user_carts"]
+
+
+def password_resets_col():
+    return get_db()["password_resets"]

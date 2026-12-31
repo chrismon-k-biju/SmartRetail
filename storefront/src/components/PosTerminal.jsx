@@ -3,6 +3,8 @@ import {
   Barcode,
   CheckCircle2,
   CreditCard,
+  Lock,
+  LogOut,
   Minus,
   Plus,
   Printer,
@@ -16,19 +18,148 @@ import {
 import {
   fetchPosBills,
   fetchProducts,
+  loginUser,
   lookupPosItem,
   posLoyaltyCheckin,
   submitPosBill,
 } from '../api/client'
 
+const ALLOWED_POS_ROLES = ['cashier', 'floor_manager', 'supply_chain_director']
+
+function printReceipt(bill) {
+  if (!bill) return
+  const esc = (s) =>
+    String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+
+  const rows = (bill.items || [])
+    .map(
+      (it) => `
+      <tr>
+        <td style="padding:5px 0;text-align:left;">
+          <strong>${esc(it.name)}</strong><br/>
+          <span style="font-size:11px;color:#555;">${esc(it.sku)} &bull; $${Number(it.pos_unit_price).toFixed(2)} ea</span>
+        </td>
+        <td style="padding:5px 4px;text-align:center;">${it.quantity}</td>
+        <td style="padding:5px 0;text-align:right;">$${Number(it.line_total).toFixed(2)}</td>
+      </tr>`
+    )
+    .join('')
+
+  const created = bill.created_at ? new Date(bill.created_at).toLocaleString() : new Date().toLocaleString()
+
+  const html = `<!doctype html>
+  <html>
+    <head>
+      <meta charset="utf-8" />
+      <title>FreshMart Receipt ${esc(bill.bill_id)}</title>
+      <style>
+        @page { margin: 10mm; }
+        body {
+          font-family: 'Courier New', Courier, monospace;
+          color: #111;
+          width: 310px;
+          margin: 0 auto;
+          padding: 12px 0;
+          font-size: 12.5px;
+          line-height: 1.4;
+        }
+        .center { text-align: center; }
+        .hr { border-top: 1px dashed #333; margin: 10px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        th { border-bottom: 1px solid #333; padding-bottom: 4px; font-size: 11.5px; }
+        .tot-row { display: flex; justify-content: space-between; margin: 3px 0; }
+        .grand { font-size: 15px; font-weight: bold; margin-top: 6px; padding-top: 6px; border-top: 1px solid #333; }
+      </style>
+    </head>
+    <body>
+      <div class="center">
+        <div style="font-size:18px;font-weight:bold;">FRESHMART SUPERMARKET</div>
+        <div style="font-size:11px;">123 Green Street, Freshville, CA 90210</div>
+        <div style="font-size:11px;">Tel: (123) 456-7890 &bull; SmartRetail POS</div>
+      </div>
+      <div class="hr"></div>
+      <div><strong>Bill No:</strong> ${esc(bill.bill_id)}</div>
+      <div><strong>Date:</strong> ${esc(created)}</div>
+      <div><strong>Branch:</strong> ${esc(bill.branch_id)} (${esc(bill.terminal_id)})</div>
+      <div><strong>Cashier:</strong> ${esc(bill.cashier_name)}</div>
+      ${bill.loyalty_id ? `<div><strong>Loyalty ID:</strong> ${esc(bill.loyalty_id)}</div>` : ''}
+      <div class="hr"></div>
+      <table>
+        <thead>
+          <tr>
+            <th style="text-align:left;">Item</th>
+            <th style="text-align:center;">Qty</th>
+            <th style="text-align:right;">Total</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="hr"></div>
+      <div class="tot-row"><span>Subtotal</span><span>$${Number(bill.subtotal).toFixed(2)}</span></div>
+      ${Number(bill.discount_total) > 0 ? `<div class="tot-row"><span>Markdown Savings</span><span>-$${Number(bill.discount_total).toFixed(2)}</span></div>` : ''}
+      <div class="tot-row"><span>Tax</span><span>$${Number(bill.tax_total).toFixed(2)}</span></div>
+      <div class="tot-row grand"><span>GRAND TOTAL</span><span>$${Number(bill.grand_total).toFixed(2)}</span></div>
+      <div class="hr"></div>
+      <div class="tot-row"><span>Payment Mode</span><span>${esc(String(bill.payment_method || '').toUpperCase())}</span></div>
+      <div class="tot-row"><span>Amount Paid</span><span>$${Number(bill.amount_tendered ?? bill.grand_total).toFixed(2)}</span></div>
+      ${Number(bill.change_due) > 0 ? `<div class="tot-row"><span>Change Returned</span><span>$${Number(bill.change_due).toFixed(2)}</span></div>` : ''}
+      <div class="hr"></div>
+      <div class="center" style="font-size:11px;">
+        Thank you for shopping at FreshMart!<br/>
+        Fresh. Quality. Everyday.
+      </div>
+    </body>
+  </html>`
+
+  const iframe = document.createElement('iframe')
+  iframe.style.position = 'fixed'
+  iframe.style.right = '0'
+  iframe.style.bottom = '0'
+  iframe.style.width = '0'
+  iframe.style.height = '0'
+  iframe.style.border = '0'
+  document.body.appendChild(iframe)
+
+  const doc = iframe.contentWindow.document
+  doc.open()
+  doc.write(html)
+  doc.close()
+
+  iframe.onload = () => {
+    iframe.contentWindow.focus()
+    iframe.contentWindow.print()
+    setTimeout(() => document.body.removeChild(iframe), 1000)
+  }
+}
+
 export default function PosTerminal({ onBillComplete }) {
+  const [posToken, setPosToken] = useState(() => localStorage.getItem('freshmart_pos_token') || '')
+  const [posStaff, setPosStaff] = useState(() => {
+    try {
+      const saved = localStorage.getItem('freshmart_pos_user')
+      return saved ? JSON.parse(saved) : null
+    } catch {
+      return null
+    }
+  })
+
+  // POS Login state (Staff only — no self-registration or forgot password)
+  const [loginEmail, setLoginEmail] = useState('')
+  const [loginPassword, setLoginPassword] = useState('')
+  const [loginError, setLoginError] = useState('')
+  const [loginBusy, setLoginBusy] = useState(false)
+
   const [products, setProducts] = useState([])
   const [bills, setBills] = useState([])
   const [loading, setLoading] = useState(true)
 
-  const [branchId, setBranchId] = useState('BRANCH_01')
+  const [branchId, setBranchId] = useState(() =>
+    posStaff?.branch_id && posStaff.branch_id !== 'ALL' ? posStaff.branch_id : 'BRANCH_01'
+  )
   const [terminalId, setTerminalId] = useState('POS_01')
-  const [cashierName, setCashierName] = useState('Cashier 01')
 
   const [scanInput, setScanInput] = useState('')
   const [filterText, setFilterText] = useState('')
@@ -43,22 +174,204 @@ export default function PosTerminal({ onBillComplete }) {
   const [errorMsg, setErrorMsg] = useState('')
   const [lastReceipt, setLastReceipt] = useState(null)
 
+  const handlePosLogin = async (e) => {
+    e.preventDefault()
+    setLoginError('')
+    setLoginBusy(true)
+    try {
+      const data = await loginUser({ email: loginEmail, password: loginPassword })
+      if (!ALLOWED_POS_ROLES.includes(data.user.role)) {
+        setLoginError('Customer accounts cannot access the Supermarket POS Terminal. Use a Cashier, Floor Manager, or Director account.')
+        return
+      }
+      setPosToken(data.token)
+      setPosStaff(data.user)
+      localStorage.setItem('freshmart_pos_token', data.token)
+      localStorage.setItem('freshmart_pos_user', JSON.stringify(data.user))
+      if (data.user.branch_id && data.user.branch_id !== 'ALL') {
+        setBranchId(data.user.branch_id)
+      }
+      setLoginPassword('')
+    } catch (err) {
+      setLoginError(err.message)
+    } finally {
+      setLoginBusy(false)
+    }
+  }
+
+  const handlePosLogout = () => {
+    setPosToken('')
+    setPosStaff(null)
+    localStorage.removeItem('freshmart_pos_token')
+    localStorage.removeItem('freshmart_pos_user')
+    setBillItems([])
+    setLastReceipt(null)
+    setStatusMsg('')
+    setErrorMsg('')
+  }
+
   const loadData = useCallback(async () => {
+    if (!posToken) return
     setLoading(true)
     try {
-      const [pRes, bRes] = await Promise.all([fetchProducts({}), fetchPosBills(10)])
+      const [pRes, bRes] = await Promise.all([fetchProducts({}), fetchPosBills(posToken, 10)])
       setProducts(pRes.products || [])
       setBills(bRes.bills || [])
-    } catch {
-      setErrorMsg('Unable to reach SmartRetail API on port 8000.')
+    } catch (err) {
+      setErrorMsg('Unable to reach SmartRetail API or POS session expired.')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [posToken])
 
   useEffect(() => {
-    loadData()
-  }, [loadData])
+    if (posToken && posStaff) {
+      loadData()
+    }
+  }, [posToken, posStaff, loadData])
+
+  const totals = useMemo(() => {
+    let subtotal = 0
+    let savings = 0
+    let tax = 0
+    let qty = 0
+    for (const entry of billItems) {
+      const p = entry.product.pricing
+      const eff = p.effective_price
+      const lineSub = eff * entry.quantity
+      subtotal += lineSub
+      savings += Math.max(0, (p.mrp - eff) * entry.quantity)
+      tax += lineSub * ((p.tax_rate_pct || 0) / 100)
+      qty += entry.quantity
+    }
+    const grandTotal = subtotal + tax
+    const tendered = amountTendered ? parseFloat(amountTendered) : grandTotal
+    const change = Math.max(0, tendered - grandTotal)
+    return {
+      qty,
+      subtotal: +subtotal.toFixed(2),
+      savings: +savings.toFixed(2),
+      tax: +tax.toFixed(2),
+      grandTotal: +grandTotal.toFixed(2),
+      change: +change.toFixed(2),
+    }
+  }, [billItems, amountTendered])
+
+  const scanMatches = useMemo(() => {
+    const q = scanInput.trim().toLowerCase()
+    if (!q) return []
+    return products
+      .filter((p) => {
+        const name = String(p.name ?? '').toLowerCase()
+        const sku = String(p.sku ?? '').toLowerCase()
+        const barcode = String(p.barcode ?? '').toLowerCase()
+        const brand = String(p.brand ?? '').toLowerCase()
+        const category = String(p.category ?? '').toLowerCase()
+        return (
+          name.includes(q) ||
+          sku.includes(q) ||
+          barcode.includes(q) ||
+          brand.includes(q) ||
+          category.includes(q)
+        )
+      })
+      .slice(0, 6)
+  }, [scanInput, products])
+
+  // Render POS Staff Login Gate when not signed in
+  if (!posToken || !posStaff) {
+    return (
+      <section className="pos-shell">
+        <div className="container" style={{ maxWidth: 460, paddingTop: 32 }}>
+          <div className="pos-card" style={{ padding: 28 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+              <div className="brand-icon">
+                <Lock size={20} />
+              </div>
+              <div>
+                <h1 style={{ fontSize: 20, fontWeight: 800, lineHeight: 1.15 }}>
+                  Supermarket POS Staff Login
+                </h1>
+                <p style={{ fontSize: 12.5, color: 'var(--ink-500)' }}>
+                  Authorized Cashier, Floor Manager, or Director sign-in required
+                </p>
+              </div>
+            </div>
+
+            {loginError && (
+              <div
+                style={{
+                  background: '#fef2f2',
+                  color: '#991b1b',
+                  border: '1px solid #fecaca',
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  fontSize: 12.5,
+                  marginBottom: 14,
+                }}
+              >
+                {loginError}
+              </div>
+            )}
+
+            <form onSubmit={handlePosLogin}>
+              <div className="form-group">
+                <label className="form-label">Staff Email</label>
+                <input
+                  type="email"
+                  className="form-control"
+                  required
+                  value={loginEmail}
+                  onChange={(e) => setLoginEmail(e.target.value)}
+                  placeholder="cashier@smartretail.com"
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Password</label>
+                <input
+                  type="password"
+                  className="form-control"
+                  required
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Enter staff password"
+                />
+              </div>
+              <button
+                type="submit"
+                className="btn-primary"
+                style={{ width: '100%', justifyContent: 'center', marginTop: 6 }}
+                disabled={loginBusy}
+              >
+                <Store size={16} />
+                {loginBusy ? 'SIGNING IN...' : 'OPEN POS REGISTER'}
+              </button>
+            </form>
+
+            <div
+              style={{
+                marginTop: 18,
+                padding: 12,
+                borderRadius: 10,
+                background: 'var(--green-50)',
+                border: '1px solid #cce3c8',
+                fontSize: 12,
+                color: 'var(--ink-700)',
+              }}
+            >
+              <strong>Staff Access Only:</strong> New Cashier &amp; Floor Manager accounts are
+              provisioned by the Supply Chain Director in the SmartRetail Dashboard.
+              <div style={{ marginTop: 6, fontSize: 11.5 }}>
+                Demo Cashier: <code>cashier@smartretail.com</code> / <code>cashier123</code>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  const isDirector = posStaff.role === 'supply_chain_director'
 
   const addItemToBill = (product) => {
     setErrorMsg('')
@@ -99,10 +412,30 @@ export default function PosTerminal({ onBillComplete }) {
     e.preventDefault()
     if (!scanInput.trim()) return
     setErrorMsg('')
+    // Instant local match by exact barcode/SKU or top name match
+    const q = scanInput.trim().toLowerCase()
+    const exact = products.find(
+      (p) =>
+        String(p.sku ?? '').toLowerCase() === q ||
+        String(p.barcode ?? '').trim() === scanInput.trim()
+    )
+    if (exact) {
+      addItemToBill(exact)
+      setStatusMsg(`Added: ${exact.name} (${exact.sku})`)
+      setScanInput('')
+      return
+    }
+    if (scanMatches.length > 0) {
+      const top = scanMatches[0]
+      addItemToBill(top)
+      setStatusMsg(`Added: ${top.name} (${top.sku})`)
+      setScanInput('')
+      return
+    }
     try {
       const product = await lookupPosItem(scanInput.trim())
       addItemToBill(product)
-      setStatusMsg(`Scanned: ${product.name} (${product.sku})`)
+      setStatusMsg(`Added: ${product.name} (${product.sku})`)
       setScanInput('')
     } catch (err) {
       setErrorMsg(err.message)
@@ -114,11 +447,14 @@ export default function PosTerminal({ onBillComplete }) {
     if (!loyaltyId.trim()) return
     setErrorMsg('')
     try {
-      const res = await posLoyaltyCheckin({
-        loyalty_id: loyaltyId.trim(),
-        branch_id: branchId,
-        terminal_id: terminalId,
-      })
+      const res = await posLoyaltyCheckin(
+        {
+          loyalty_id: loyaltyId.trim(),
+          branch_id: branchId,
+          terminal_id: terminalId,
+        },
+        posToken
+      )
       setCheckedInLoyalty(res.loyalty_id)
       setStatusMsg(`Loyalty member ${res.loyalty_id} checked in & streamed to telemetry.`)
     } catch (err) {
@@ -126,48 +462,24 @@ export default function PosTerminal({ onBillComplete }) {
     }
   }
 
-  const totals = useMemo(() => {
-    let subtotal = 0
-    let savings = 0
-    let tax = 0
-    let qty = 0
-    for (const entry of billItems) {
-      const p = entry.product.pricing
-      const eff = p.effective_price
-      const lineSub = eff * entry.quantity
-      subtotal += lineSub
-      savings += Math.max(0, (p.mrp - eff) * entry.quantity)
-      tax += lineSub * ((p.tax_rate_pct || 0) / 100)
-      qty += entry.quantity
-    }
-    const grandTotal = subtotal + tax
-    const tendered = amountTendered ? parseFloat(amountTendered) : grandTotal
-    const change = Math.max(0, tendered - grandTotal)
-    return {
-      qty,
-      subtotal: +subtotal.toFixed(2),
-      savings: +savings.toFixed(2),
-      tax: +tax.toFixed(2),
-      grandTotal: +grandTotal.toFixed(2),
-      change: +change.toFixed(2),
-    }
-  }, [billItems, amountTendered])
-
   const handleCompleteBill = async () => {
     if (billItems.length === 0) return
     setSubmitting(true)
     setErrorMsg('')
     try {
-      const res = await submitPosBill({
-        branch_id: branchId,
-        terminal_id: terminalId,
-        cashier_name: cashierName,
-        loyalty_id: checkedInLoyalty || null,
-        payment_method: paymentMethod,
-        amount_tendered:
-          paymentMethod === 'cash' && amountTendered ? parseFloat(amountTendered) : totals.grandTotal,
-        items: billItems.map((i) => ({ sku: i.sku, quantity: i.quantity })),
-      })
+      const res = await submitPosBill(
+        {
+          branch_id: branchId,
+          terminal_id: terminalId,
+          cashier_name: posStaff.name,
+          loyalty_id: checkedInLoyalty || null,
+          payment_method: paymentMethod,
+          amount_tendered:
+            paymentMethod === 'cash' && amountTendered ? parseFloat(amountTendered) : totals.grandTotal,
+          items: billItems.map((i) => ({ sku: i.sku, quantity: i.quantity })),
+        },
+        posToken
+      )
       setLastReceipt(res.bill)
       setBillItems([])
       setAmountTendered('')
@@ -187,10 +499,11 @@ export default function PosTerminal({ onBillComplete }) {
     if (!filterText.trim()) return true
     const q = filterText.toLowerCase()
     return (
-      p.name.toLowerCase().includes(q) ||
-      p.sku.toLowerCase().includes(q) ||
-      p.barcode.includes(q) ||
-      p.category.toLowerCase().includes(q)
+      String(p.name ?? '').toLowerCase().includes(q) ||
+      String(p.sku ?? '').toLowerCase().includes(q) ||
+      String(p.barcode ?? '').toLowerCase().includes(q) ||
+      String(p.brand ?? '').toLowerCase().includes(q) ||
+      String(p.category ?? '').toLowerCase().includes(q)
     )
   })
 
@@ -207,22 +520,24 @@ export default function PosTerminal({ onBillComplete }) {
                 FreshMart Supermarket POS Billing Terminal
               </h1>
               <p style={{ fontSize: 12.5, color: 'var(--ink-500)' }}>
-                Offline Store Checkout &bull; Deducts physical shelf stock in MongoDB &amp; streams
-                POS telemetry to SmartRetail
+                Signed in as <strong>{posStaff.name}</strong> ({posStaff.role}) &bull; Branch:{' '}
+                <strong>{branchId}</strong>
               </p>
             </div>
           </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <select
-              className="sort-select"
-              value={branchId}
-              onChange={(e) => setBranchId(e.target.value)}
-            >
-              <option value="BRANCH_01">Branch 01 — Freshville Main</option>
-              <option value="BRANCH_02">Branch 02 — Downtown Market</option>
-              <option value="BRANCH_03">Branch 03 — Westside Express</option>
-            </select>
+            {isDirector && (
+              <select
+                className="sort-select"
+                value={branchId}
+                onChange={(e) => setBranchId(e.target.value)}
+              >
+                <option value="BRANCH_01">Branch 01 — Freshville Main</option>
+                <option value="BRANCH_02">Branch 02 — Downtown Market</option>
+                <option value="BRANCH_03">Branch 03 — Westside Express</option>
+              </select>
+            )}
             <select
               className="sort-select"
               value={terminalId}
@@ -232,15 +547,16 @@ export default function PosTerminal({ onBillComplete }) {
               <option value="POS_02">Counter #2</option>
               <option value="POS_03">Self-Checkout #3</option>
             </select>
-            <input
-              className="sort-select"
-              style={{ width: 125 }}
-              value={cashierName}
-              onChange={(e) => setCashierName(e.target.value)}
-              placeholder="Cashier"
-            />
             <button type="button" className="btn-outline" style={{ padding: '7px 12px' }} onClick={loadData}>
               <RefreshCw size={14} /> Refresh
+            </button>
+            <button
+              type="button"
+              className="btn-outline"
+              style={{ padding: '7px 12px', borderColor: '#dc2626', color: '#dc2626' }}
+              onClick={handlePosLogout}
+            >
+              <LogOut size={14} /> Sign Out
             </button>
           </div>
         </div>
@@ -263,24 +579,72 @@ export default function PosTerminal({ onBillComplete }) {
         )}
 
         <div className="pos-workspace">
-          {/* Left Column: Barcode Scanner + Loyalty + Quick-Tap Shelf Catalog */}
+          {/* Left Column */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div className="pos-tools-grid">
-              <form className="pos-card" onSubmit={handleBarcodeScan}>
+              <form className="pos-card" onSubmit={handleBarcodeScan} style={{ position: 'relative' }}>
                 <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Barcode size={15} color="var(--green-700)" /> Scan Barcode or Enter SKU
+                  <Barcode size={15} color="var(--green-700)" /> Scan Barcode, SKU, or Search Item Name
                 </label>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <input
                     className="form-control"
                     value={scanInput}
                     onChange={(e) => setScanInput(e.target.value)}
-                    placeholder="e.g. 8901234567890 or SKU_001"
+                    placeholder="Type item name (e.g. Milk), SKU, or barcode..."
                   />
                   <button type="submit" className="btn-primary" style={{ padding: '9px 16px' }}>
-                    SCAN
+                    ADD
                   </button>
                 </div>
+                {scanMatches.length > 0 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 'calc(100% - 6px)',
+                      left: 18,
+                      right: 18,
+                      zIndex: 30,
+                      background: '#fff',
+                      border: '1px solid var(--border)',
+                      borderRadius: 10,
+                      boxShadow: 'var(--shadow-lg)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    {scanMatches.map((m) => (
+                      <button
+                        key={m.sku}
+                        type="button"
+                        onClick={() => {
+                          addItemToBill(m)
+                          setStatusMsg(`Added: ${m.name} (${m.sku})`)
+                          setScanInput('')
+                        }}
+                        style={{
+                          width: '100%',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '9px 12px',
+                          border: 'none',
+                          borderBottom: '1px solid var(--border)',
+                          background: '#fff',
+                          fontSize: 12.5,
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span>
+                          <strong>{m.name}</strong>{' '}
+                          <span style={{ color: 'var(--ink-500)' }}>({m.sku})</span>
+                        </span>
+                        <span style={{ color: 'var(--green-800)', fontWeight: 700 }}>
+                          ${m.pricing.effective_price.toFixed(2)} &bull; Shelf: {m.inventory.shelf_stock}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </form>
 
               <form className="pos-card" onSubmit={handleLoyaltyCheckin}>
@@ -365,6 +729,9 @@ export default function PosTerminal({ onBillComplete }) {
                           src={p.online_metadata.local_image}
                           alt={p.name}
                           style={{ width: 64, height: 64, objectFit: 'contain', margin: '6px auto' }}
+                          onError={(e) => {
+                            e.currentTarget.src = '/product-assets/hero-basket.jpg'
+                          }}
                         />
                         <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink-900)', lineHeight: 1.25 }}>
                           {p.name}
@@ -389,14 +756,13 @@ export default function PosTerminal({ onBillComplete }) {
               )}
             </div>
 
-            {/* Recent POS Bills History */}
             <div className="pos-card">
               <h3 style={{ fontSize: 14, fontWeight: 800, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Receipt size={16} color="var(--green-700)" /> Recent Supermarket Receipts ({bills.length})
               </h3>
               {bills.length === 0 ? (
                 <p style={{ fontSize: 12.5, color: 'var(--ink-500)' }}>
-                  No POS bills recorded yet. Scan or tap items to ring up your first customer.
+                  No POS bills recorded yet for this branch.
                 </p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -415,11 +781,31 @@ export default function PosTerminal({ onBillComplete }) {
                       }}
                     >
                       <div>
-                        <strong>{b.bill_id}</strong> &bull; {b.branch_id} ({b.terminal_id})
+                        <strong>{b.bill_id}</strong> &bull; {b.cashier_name} ({b.terminal_id})
                         {b.loyalty_id ? ` • Loyalty: ${b.loyalty_id}` : ''}
                       </div>
-                      <div style={{ fontWeight: 800, color: 'var(--green-800)' }}>
-                        ${b.grand_total.toFixed(2)} ({b.items.length} items)
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span style={{ fontWeight: 800, color: 'var(--green-800)' }}>
+                          ${b.grand_total.toFixed(2)} ({b.items.length} items)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => printReceipt(b)}
+                          style={{
+                            border: '1px solid var(--border)',
+                            background: '#fff',
+                            borderRadius: 6,
+                            padding: '4px 8px',
+                            fontSize: 11.5,
+                            fontWeight: 700,
+                            color: 'var(--green-800)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <Printer size={12} /> Print
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -428,7 +814,7 @@ export default function PosTerminal({ onBillComplete }) {
             </div>
           </div>
 
-          {/* Right Column: Live Register / Bill Receipt */}
+          {/* Right Column: Live Register */}
           <aside className="pos-register-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
               <h2 style={{ fontSize: 17, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -593,10 +979,10 @@ export default function PosTerminal({ onBillComplete }) {
                   </strong>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() => printReceipt(lastReceipt)}
                     style={{ border: 'none', background: 'none', color: 'var(--green-800)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    <Printer size={13} /> Print
+                    <Printer size={13} /> Print Receipt
                   </button>
                 </div>
                 <div>Paid: <strong>${lastReceipt.grand_total.toFixed(2)}</strong> via {lastReceipt.payment_method.toUpperCase()}</div>

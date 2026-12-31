@@ -10,6 +10,7 @@ from backend.routes.auth import router as auth_router
 from backend.routes.events import router as events_router
 from backend.routes.pos import router as pos_router
 from backend.routes.analytics import router as analytics_router
+from backend.routes.cart import router as cart_router
 
 app = FastAPI(title="SmartRetail Decision Engine & FreshMart Storefront API", version="1.1.0")
 
@@ -33,6 +34,7 @@ app.include_router(auth_router)
 app.include_router(events_router)
 app.include_router(pos_router)
 app.include_router(analytics_router)
+app.include_router(cart_router)
 
 
 @app.get("/api/v1/health")
@@ -48,6 +50,12 @@ def get_forecast():
         "14_day_demand_forecast": [120, 115, 130, 140, 150, 160, 145, 135, 125, 110, 105, 115, 130, 140],
     }
 
+
+# Always serve product & marketing images live from storefront/public/assets
+# so newly added SKU images appear immediately without rebuilding Vite
+PUBLIC_ASSETS_DIR = Path(__file__).parent / "storefront" / "public" / "assets"
+if PUBLIC_ASSETS_DIR.exists():
+    app.mount("/product-assets", StaticFiles(directory=str(PUBLIC_ASSETS_DIR)), name="product-assets")
 
 # Serve built React storefront if present
 DIST_DIR = Path(__file__).parent / "storefront" / "dist"

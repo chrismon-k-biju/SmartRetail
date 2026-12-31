@@ -1,5 +1,5 @@
 import React from 'react'
-import { BarChart3, Clock, MapPin, Phone, ShoppingBag, Store, Truck } from 'lucide-react'
+import { Clock, MapPin, Phone, ShoppingBag, Store, Truck } from 'lucide-react'
 
 export default function TopBar({ activeMode, onSwitchMode }) {
   return (
@@ -39,15 +39,6 @@ export default function TopBar({ activeMode, onSwitchMode }) {
             >
               <Store size={12} /> POS Billing
             </button>
-            <a
-              href="http://localhost:8501"
-              target="_blank"
-              rel="noreferrer"
-              className="mode-pill"
-              title="Open Live SmartRetail Analytics Dashboard"
-            >
-              <BarChart3 size={12} /> Live Dashboard
-            </a>
           </div>
         </div>
       </div>

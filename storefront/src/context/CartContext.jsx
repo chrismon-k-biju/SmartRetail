@@ -1,9 +1,11 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { trackClickstream } from '../api/client'
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { fetchUserCart, saveUserCart, trackClickstream } from '../api/client'
+import { useAuth } from './AuthContext'
 
 const CartContext = createContext(null)
 
 export function CartProvider({ children }) {
+  const { token, user } = useAuth()
   const [items, setItems] = useState(() => {
     try {
       const saved = localStorage.getItem('freshmart_cart')
@@ -13,10 +15,54 @@ export function CartProvider({ children }) {
     }
   })
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const syncingFromServer = useRef(false)
 
+  // Hydrate & merge user's MongoDB cart whenever they sign in
+  useEffect(() => {
+    if (!token || !user) return
+    let active = true
+    syncingFromServer.current = true
+    fetchUserCart(token)
+      .then((data) => {
+        if (!active) return
+        const serverItems = data.items || []
+        setItems((localItems) => {
+          const merged = new Map()
+          for (const entry of serverItems) {
+            merged.set(entry.sku, entry)
+          }
+          for (const entry of localItems) {
+            if (merged.has(entry.sku)) {
+              const prev = merged.get(entry.sku)
+              merged.set(entry.sku, {
+                ...prev,
+                quantity: Math.max(prev.quantity, entry.quantity),
+              })
+            } else {
+              merged.set(entry.sku, entry)
+            }
+          }
+          const result = Array.from(merged.values())
+          saveUserCart(result, token)
+          return result
+        })
+      })
+      .catch(() => {})
+      .finally(() => {
+        syncingFromServer.current = false
+      })
+    return () => {
+      active = false
+    }
+  }, [token, user])
+
+  // Persist to localStorage and MongoDB when logged in
   useEffect(() => {
     localStorage.setItem('freshmart_cart', JSON.stringify(items))
-  }, [items])
+    if (token && !syncingFromServer.current) {
+      saveUserCart(items, token)
+    }
+  }, [items, token])
 
   const addToCart = (product, qty = 1) => {
     const maxAvail = product.inventory?.available_stock ?? 99
@@ -33,7 +79,7 @@ export function CartProvider({ children }) {
     trackClickstream({
       sku: product.sku,
       eventType: 'add_to_cart',
-      metadata: { quantity: qty, price: product.pricing.effective_price },
+      metadata: { quantity: qty, price: product.pricing.effective_price, name: product.name },
     })
   }
 

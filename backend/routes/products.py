@@ -1,15 +1,32 @@
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from backend.db import products_col
 
 router = APIRouter(prefix="/api/v1", tags=["Catalog"])
+ASSETS_DIR = Path(__file__).resolve().parents[2] / "storefront" / "public" / "assets"
+
+
+def _resolve_local_image(sku: str) -> str:
+    for ext in (".jpg", ".jpeg", ".png", ".webp", ".svg"):
+        if (ASSETS_DIR / f"{sku}{ext}").exists():
+            return f"/product-assets/{sku}{ext}"
+    return "/product-assets/hero-basket.jpg"
 
 
 def _iso(val):
     if isinstance(val, datetime):
         return val.isoformat()
     return val
+
+
+def _clean_barcode(val) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, float):
+        return str(int(val)) if val.is_integer() else str(val)
+    return str(val).strip()
 
 
 def serialize_product(doc: dict) -> dict:
@@ -31,13 +48,13 @@ def serialize_product(doc: dict) -> dict:
 
     return {
         "sku": sku,
-        "barcode": doc.get("barcode", ""),
-        "name": doc.get("name", ""),
-        "brand": doc.get("brand", ""),
-        "category": doc.get("category", "General"),
-        "sub_category": doc.get("sub_category", ""),
-        "description": doc.get("description", ""),
-        "unit": doc.get("unit", ""),
+        "barcode": _clean_barcode(doc.get("barcode")),
+        "name": str(doc.get("name") or ""),
+        "brand": str(doc.get("brand") or ""),
+        "category": str(doc.get("category") or "General"),
+        "sub_category": str(doc.get("sub_category") or ""),
+        "description": str(doc.get("description") or ""),
+        "unit": str(doc.get("unit") or ""),
         "is_perishable": bool(doc.get("is_perishable", False)),
         "expiry_date": _iso(doc.get("expiry_date")),
         "status": doc.get("status", "ACTIVE"),
@@ -59,7 +76,7 @@ def serialize_product(doc: dict) -> dict:
         },
         "online_metadata": {
             "images": meta.get("images", []),
-            "local_image": f"/assets/{sku}.jpg",
+            "local_image": _resolve_local_image(sku),
             "search_keywords": meta.get("search_keywords", []),
             "ratings_avg": float(meta.get("ratings_avg", 4.5)),
             "reviews_count": int(meta.get("reviews_count", 0)),
@@ -136,7 +153,7 @@ def list_categories():
             "name": r["_id"],
             "count": r["count"],
             "sample_sku": r["sample_sku"],
-            "image": f"/assets/{r['sample_sku']}.jpg",
+            "image": _resolve_local_image(str(r["sample_sku"])),
         }
         for r in rows
     ]

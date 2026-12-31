@@ -168,6 +168,7 @@ def _optimize_sku(product: dict, total_14d_demand: int, num_skus: int) -> dict:
         "warehouse_stock": warehouse_stock,
         "reserved_online": inv["reserved_online"],
         "reorder_level": reorder_level,
+        "online_price": pricing["online_price"],
         "current_markdown_pct": pricing["active_markdown_pct"],
         "recommended_restock": opt_restock,
         "recommended_markdown_pct": opt_markdown,

@@ -148,6 +148,9 @@ export default function CartDrawer({ onOrderSuccess }) {
                         src={product.online_metadata.local_image}
                         alt={product.name}
                         style={{ width: 58, height: 58, objectFit: 'contain', borderRadius: 8 }}
+                        onError={(e) => {
+                          e.currentTarget.src = '/assets/hero-basket.jpg'
+                        }}
                       />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontSize: 13.5, fontWeight: 700 }}>{product.name}</div>

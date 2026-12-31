@@ -2,10 +2,11 @@ import time
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from backend.db import pos_bills_col, pos_telemetry_col, products_col
 from backend.kafka_bridge import publish_pos_event
+from backend.routes.auth import require_roles
 from backend.routes.products import serialize_product
 
 router = APIRouter(prefix="/api/v1/pos", tags=["POS Billing"])
@@ -46,17 +47,32 @@ def lookup_by_barcode_or_sku(code: str):
         }
     )
     if not doc:
+        doc = products_col().find_one(
+            {
+                "status": "ACTIVE",
+                "$or": [
+                    {"name": {"$regex": code, "$options": "i"}},
+                    {"brand": {"$regex": code, "$options": "i"}},
+                ],
+            }
+        )
+    if not doc:
         raise HTTPException(status_code=404, detail=f"No active product found for '{code}'")
     return serialize_product(doc)
 
 
 @router.post("/loyalty-checkin")
-def loyalty_checkin(payload: LoyaltyCheckinRequest):
+def loyalty_checkin(
+    payload: LoyaltyCheckinRequest,
+    staff: dict = Depends(require_roles("cashier", "floor_manager", "supply_chain_director")),
+):
     now = datetime.now(timezone.utc)
+    branch = payload.branch_id if staff["role"] == "supply_chain_director" else staff.get("branch_id", payload.branch_id)
     evt = {
         "event_type": "loyalty_checkin",
-        "branch_id": payload.branch_id,
+        "branch_id": branch,
         "terminal_id": payload.terminal_id,
+        "cashier_email": staff["email"],
         "loyalty_id": payload.loyalty_id.strip().upper(),
         "customer_name": payload.customer_name,
         "timestamp": time.time(),
@@ -71,7 +87,10 @@ def loyalty_checkin(payload: LoyaltyCheckinRequest):
 
 
 @router.post("/bills")
-def create_pos_bill(payload: CreatePosBillRequest):
+def create_pos_bill(
+    payload: CreatePosBillRequest,
+    staff: dict = Depends(require_roles("cashier", "floor_manager", "supply_chain_director")),
+):
     validated = []
     for item in payload.items:
         doc = products_col().find_one({"_id": item.sku, "status": "ACTIVE"})
@@ -147,12 +166,18 @@ def create_pos_bill(payload: CreatePosBillRequest):
     now = datetime.now(timezone.utc)
     bill_id = f"POS-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
 
+    effective_branch = (
+        payload.branch_id
+        if staff["role"] == "supply_chain_director"
+        else staff.get("branch_id", payload.branch_id)
+    )
     bill_doc = {
         "_id": bill_id,
         "bill_id": bill_id,
-        "branch_id": payload.branch_id,
+        "branch_id": effective_branch,
         "terminal_id": payload.terminal_id,
-        "cashier_name": payload.cashier_name,
+        "cashier_name": payload.cashier_name or staff["name"],
+        "cashier_email": staff["email"],
         "loyalty_id": payload.loyalty_id.strip().upper() if payload.loyalty_id else None,
         "payment_method": payload.payment_method,
         "amount_tendered": round(tendered, 2),
@@ -189,8 +214,12 @@ def create_pos_bill(payload: CreatePosBillRequest):
 
 
 @router.get("/bills")
-def list_pos_bills(limit: int = 20):
-    docs = list(pos_bills_col().find({}).sort("created_at", -1).limit(min(limit, 100)))
+def list_pos_bills(
+    limit: int = 20,
+    staff: dict = Depends(require_roles("cashier", "floor_manager", "supply_chain_director")),
+):
+    query = {} if staff["role"] == "supply_chain_director" else {"branch_id": staff.get("branch_id", "BRANCH_01")}
+    docs = list(pos_bills_col().find(query).sort("created_at", -1).limit(min(limit, 100)))
     for d in docs:
         if isinstance(d.get("created_at"), datetime):
             d["created_at"] = d["created_at"].isoformat()

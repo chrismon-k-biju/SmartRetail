@@ -35,9 +35,10 @@ export async function fetchCategories() {
 
 export async function trackClickstream({ sku = 'STOREFRONT', eventType, dwellTimeSeconds = 0, query = null, metadata = {} }) {
   try {
+    const token = localStorage.getItem('freshmart_token') || ''
     await fetch(`${API_BASE}/events/clickstream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(token),
       body: JSON.stringify({
         session_id: getSessionId(),
         sku,
@@ -72,6 +73,33 @@ export async function fetchOrders(token) {
   return res.json()
 }
 
+export async function fetchUserCart(token) {
+  const res = await fetch(`${API_BASE}/cart`, { headers: authHeaders(token) })
+  if (!res.ok) throw new Error('Failed to load saved cart')
+  return res.json()
+}
+
+export async function saveUserCart(items, token) {
+  if (!token) return
+  try {
+    await fetch(`${API_BASE}/cart`, {
+      method: 'PUT',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        items: items.map((i) => ({ sku: i.sku, quantity: i.quantity })),
+      }),
+    })
+  } catch {
+    // Non-blocking cart sync
+  }
+}
+
+export async function fetchMyActivity(token) {
+  const res = await fetch(`${API_BASE}/auth/me/activity`, { headers: authHeaders(token) })
+  if (!res.ok) throw new Error('Failed to load activity')
+  return res.json()
+}
+
 export async function registerUser({ name, email, password }) {
   const res = await fetch(`${API_BASE}/auth/register`, {
     method: 'POST',
@@ -94,6 +122,28 @@ export async function loginUser({ email, password }) {
   return data
 }
 
+export async function requestPasswordReset(email) {
+  const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.detail || 'Could not start password reset')
+  return data
+}
+
+export async function confirmPasswordReset({ email, reset_code, new_password }) {
+  const res = await fetch(`${API_BASE}/auth/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, reset_code, new_password }),
+  })
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.detail || 'Could not reset password')
+  return data
+}
+
 export async function subscribeNewsletter(email) {
   const res = await fetch(`${API_BASE}/newsletter`, {
     method: 'POST',
@@ -112,10 +162,10 @@ export async function lookupPosItem(code) {
   return data
 }
 
-export async function posLoyaltyCheckin(payload) {
+export async function posLoyaltyCheckin(payload, posToken) {
   const res = await fetch(`${API_BASE}/pos/loyalty-checkin`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders(posToken),
     body: JSON.stringify(payload),
   })
   const data = await res.json()
@@ -123,10 +173,10 @@ export async function posLoyaltyCheckin(payload) {
   return data
 }
 
-export async function submitPosBill(payload) {
+export async function submitPosBill(payload, posToken) {
   const res = await fetch(`${API_BASE}/pos/bills`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders(posToken),
     body: JSON.stringify(payload),
   })
   const data = await res.json()
@@ -134,8 +184,10 @@ export async function submitPosBill(payload) {
   return data
 }
 
-export async function fetchPosBills(limit = 15) {
-  const res = await fetch(`${API_BASE}/pos/bills?limit=${limit}`)
+export async function fetchPosBills(posToken, limit = 15) {
+  const res = await fetch(`${API_BASE}/pos/bills?limit=${limit}`, {
+    headers: authHeaders(posToken),
+  })
   if (!res.ok) throw new Error('Failed to load POS bills')
   return res.json()
 }
